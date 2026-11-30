@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller = VolumeController()
     private let keys = MediaKeyTap()
     private let hud = HUD()
+    private let hotKeys = HotKeyCenter()
+    private lazy var shortcutsWindow = ShortcutsWindowController(hotKeys: hotKeys)
+    private var repeatTimer: Timer?
     private var trustTimer: Timer?
     private var lastRediscover = Date.distantPast
 
@@ -64,7 +67,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.handleKey(key, isRepeat: isRepeat, fine: fine) ?? false
         }
         startKeyTap(prompt: true)
+
+        hotKeys.onPress = { [weak self] action in self?.shortcutPressed(action) }
+        hotKeys.onRelease = { [weak self] _ in self?.stopRepeat() }
+        hotKeys.registerAllSaved()
+
         updateIcon()
+    }
+
+    // MARK: - Custom shortcuts
+
+    /// Custom shortcuts always go to the WiiM (they were set up for it), so
+    /// "Use Volume Keys" and "Only While WiiM Is Playing" don't apply.
+    private func shortcutPressed(_ action: HotKeyCenter.Action) {
+        guard controller.speaker != nil else { NSSound.beep(); return }
+        stopRepeat()
+        switch action {
+        case .mute:
+            controller.toggleMute()
+        case .volumeUp, .volumeDown:
+            let delta = action == .volumeUp ? step : -step
+            controller.adjust(by: delta)
+            // Carbon hotkeys don't auto-repeat: repeat ourselves while held.
+            repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+                self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { _ in
+                    self?.controller.adjust(by: delta)
+                }
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        repeatTimer?.invalidate()
+        repeatTimer = nil
     }
 
     // MARK: - Keys
@@ -212,6 +247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stepItem.submenu = stepMenu
         menu.addItem(stepItem)
 
+        let shortcuts = NSMenuItem(title: "Keyboard Shortcuts…", action: #selector(openShortcuts), keyEquivalent: "")
+        shortcuts.target = self
+        menu.addItem(shortcuts)
+
         if captureKeys && !MediaKeyTap.isTrusted(prompt: false) {
             let grant = NSMenuItem(title: "Allow Accessibility Access…", action: #selector(openAccessibility), keyEquivalent: "")
             grant.target = self
@@ -252,6 +291,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleOnlyPlaying() { onlyWhilePlaying.toggle() }
 
     @objc private func selectStep(_ sender: NSMenuItem) { step = sender.tag }
+
+    @objc private func openShortcuts() { shortcutsWindow.show() }
 
     @objc private func openAccessibility() {
         _ = MediaKeyTap.isTrusted(prompt: true)

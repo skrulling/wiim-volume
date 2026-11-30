@@ -9,6 +9,7 @@ app, …) and want the volume keys to do the obvious thing.
 - Finds WiiM speakers on your network by itself; nothing to set up.
 - Volume up / down / mute keys go to the speaker, with an on-screen indicator.
 - Option+Shift + volume keys for fine steps of 1.
+- Or set your own keyboard shortcuts for volume up, down and mute.
 - Stereo pairs and groups: controls the main speaker, which moves the paired one too.
 - Menu bar slider, mute, speaker picker, step size, open at login.
 - Turn the keys back over to the Mac at any time (**Use Volume Keys**), or
@@ -64,7 +65,19 @@ Click the speaker icon in the menu bar:
 | Use Volume Keys | Untick to give the volume keys back to the Mac. The icon greys out. |
 | Only While WiiM Is Playing | Keys control the WiiM only while it's playing; otherwise the Mac. |
 | Volume Step | How much each key press changes the volume (1–5 out of 100). |
+| Keyboard Shortcuts… | Set your own shortcuts for volume up, down and mute. |
 | Open at Login | Start automatically when you log in. |
+
+### Custom shortcuts
+
+If you'd rather keep the volume keys for the Mac, untick **Use Volume Keys** and
+set your own shortcuts under **Keyboard Shortcuts…**: click a field, press
+the combination (for example ⌃⌥↑), and it's saved. Shortcuts need ⌃, ⌥ or ⌘,
+except function keys (F1–F20), which work on their own. Press Delete while
+recording to clear a shortcut, or Esc to cancel.
+
+Custom shortcuts always control the WiiM, work in any app, and repeat while
+held. They don't need the Accessibility permission.
 
 ## How it works
 
@@ -79,6 +92,8 @@ Click the speaker icon in the menu bar:
   Accessibility is needed. The API only accepts absolute volumes, so the app
   keeps the level locally and always sends the newest value; holding a key
   never builds up a backlog of requests.
+- **Custom shortcuts:** Carbon `RegisterEventHotKey`, which works system-wide
+  without Accessibility.
 
 ## Releasing
 
