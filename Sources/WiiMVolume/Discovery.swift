@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let log = Logger(subsystem: "io.github.skrulling.wiim-volume", category: "discovery")
 
 struct Speaker: Equatable {
     /// Uppercase hex, no dashes. Matches the `uuid` in `multiroom:getSlaveList`.
@@ -40,39 +43,79 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
         start()
     }
 
+    /// Bumped on every refresh so a slow, older refresh can't overwrite a newer one.
+    private var generation = 0
+    private var retryWork: DispatchWorkItem?
+
     /// Re-check which speakers lead / follow, without re-browsing.
     func refreshGroups() {
+        generation += 1
+        let gen = generation
+        retryWork?.cancel()
+
         let all = Array(resolved.values)
         guard !all.isEmpty else { publish([]); return }
 
-        var followersByLeader: [String: [String]] = [:]
-        let byUUID = Dictionary(all.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
-        let groupQuery = DispatchGroup()
-
+        // Two queries per speaker, in parallel:
+        // - getStatusEx (documented): exact device ID and group role (group = 1 is a follower).
+        // - multiroom:getSlaveList (undocumented): a main speaker's followers, for their
+        //   names in the menu, and as a fallback way to spot followers.
+        var infos: [String: WiiMClient.DeviceInfo] = [:]       // keyed by host
+        var followerLists: [String: [String]] = [:]           // keyed by host
+        let query = DispatchGroup()
         for s in all {
-            groupQuery.enter()
+            query.enter()
+            WiiMClient.shared.deviceInfo(s.host) { info in
+                infos[s.host] = info
+                query.leave()
+            }
+            query.enter()
             WiiMClient.shared.group(s.host) { info in
-                if let info {
-                    followersByLeader[s.uuid] = info.slaveUUIDs
-                }
-                groupQuery.leave()
+                followerLists[s.host] = info?.slaveUUIDs
+                query.leave()
             }
         }
 
-        groupQuery.notify(queue: .main) {
-            let followerUUIDs = Set(followersByLeader.values.flatMap { $0 })
-            var out: [Speaker] = []
-            for var s in all {
-                s.isFollower = followerUUIDs.contains(s.uuid)
-                s.followers = (followersByLeader[s.uuid] ?? []).map { byUUID[$0]?.name ?? "1 more" }
-                out.append(s)
+        query.notify(queue: .main) {
+            guard gen == self.generation else { return }
+
+            let listedAsFollower = Set(followerLists.values.flatMap { $0 })
+            let speakers = all.map { s -> Speaker in
+                var s = s
+                if let info = infos[s.host] {
+                    s.uuid = info.uuid
+                    s.isFollower = info.isFollower
+                } else {
+                    s.isFollower = listedAsFollower.contains(s.uuid)
+                }
+                return s
+            }
+            let byUUID = Dictionary(speakers.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
+
+            var out = speakers.map { s -> Speaker in
+                var s = s
+                s.followers = s.isFollower ? [] : (followerLists[s.host] ?? []).map { byUUID[$0]?.name ?? "1 more" }
+                return s
             }
             out.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             self.publish(out)
+
+            // A speaker didn't answer (e.g. macOS is still asking for Local
+            // Network access, or Wi-Fi hiccuped): try again shortly.
+            if infos.count < all.count {
+                log.error("No device info from \(all.count - infos.count) speaker(s); retrying")
+                let work = DispatchWorkItem { [weak self] in self?.refreshGroups() }
+                self.retryWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+            }
         }
     }
 
     private func publish(_ list: [Speaker]) {
+        if list != speakers {
+            let summary = list.map { "\($0.name) [\($0.uuid) \($0.isFollower ? "follower" : "main")]" }
+            log.info("Speakers: \(summary.joined(separator: ", "), privacy: .public)")
+        }
         speakers = list
         onChange?(list)
     }
@@ -105,7 +148,8 @@ final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
                     .uppercased()
             }
         }
-        // The TXT uuid is 32 hex chars; getSlaveList reports only the first 24.
+        // Fallback only: refreshGroups() replaces this with the exact ID from
+        // getStatusEx. The TXT uuid is 32 hex chars; the device ID is its first 24.
         uuid = String(uuid.prefix(24))
 
         WiiMClient.shared.trust(host: ip)

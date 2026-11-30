@@ -78,11 +78,37 @@ final class WiiMClient: NSObject, URLSessionDelegate {
             }
             let vol = Int(json["vol"] as? String ?? "") ?? 0
             let mute = (json["mute"] as? String) == "1"
-            let playing = (json["status"] as? String) == "play"
+            // Documented states: stop, play, loading, pause. "loading" is the
+            // gap between tracks or while buffering, so it counts as playing.
+            let state = json["status"] as? String
+            let playing = state == "play" || state == "loading"
             completion(PlayerStatus(volume: vol, muted: mute, playing: playing))
         }
     }
 
+    struct DeviceInfo {
+        /// 24-character device ID, the same one `multiroom:getSlaveList` uses.
+        var uuid: String
+        var name: String?
+        /// `group` is "1" for a speaker following another one in a group.
+        var isFollower: Bool
+    }
+
+    /// Documented `getStatusEx` device information.
+    func deviceInfo(_ host: String, completion: @escaping (DeviceInfo?) -> Void) {
+        command(host, "getStatusEx") { result in
+            guard let data = try? result.get(),
+                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let uuid = json["uuid"] as? String, !uuid.isEmpty else {
+                completion(nil); return
+            }
+            completion(DeviceInfo(uuid: uuid.uppercased(),
+                                  name: json["DeviceName"] as? String,
+                                  isFollower: (json["group"] as? String) == "1"))
+        }
+    }
+
+    /// Undocumented `multiroom:getSlaveList`; used only to name a group's followers.
     func group(_ host: String, completion: @escaping (GroupInfo?) -> Void) {
         command(host, "multiroom:getSlaveList") { result in
             guard let data = try? result.get(),
